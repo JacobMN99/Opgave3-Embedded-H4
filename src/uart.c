@@ -12,9 +12,9 @@
 #include "ProjectDefines.h"
 #include "uart/uart.h"
 
-// Ringbuffer til tegn modtaget på UART0.
-// Interruptet skriver ved Head, main-løkken læser ved Tail. Indeksene er 8 bit,
-// så de læses/skrives i én instruktion og kan deles sikkert mellem ISR og main.
+// Ring buffer for characters received on UART0.
+// The interrupt writes at Head, the main loop reads at Tail. The indexes are 8 bit,
+// so they are read/written in one instruction and can be shared safely between the ISR and main.
 static volatile char    RxBuffer[UART_RX_BUFFER_SIZE];
 static volatile uint8_t RxHead = 0;
 static volatile uint8_t RxTail = 0;
@@ -31,8 +31,8 @@ static volatile uint8_t RxTail = 0;
 	 #endif
 	 UCSR0B = (1<<RXEN0) | (1<<TXEN0);  //0x18 , enable receive and transmit
 	 UCSR0C =  (1<<UCSZ01) | (1<<UCSZ00); // 8 data bit 1 stop bit
-	 __init_stdout(uart_putch); // printf() skriver via uart_putch (UART0)
-	 __init_stdin(uart_getch);  // scanf() læser via uart_getch (UART0)
+	 __init_stdout(uart_putch); // printf() writes via uart_putch (UART0)
+	 __init_stdin(uart_getch);  // scanf() reads via uart_getch (UART0)
  }
 
  void Enable_UART_Receive_Interrupt(void)
@@ -47,7 +47,7 @@ static volatile uint8_t RxTail = 0;
 
  void Uart0_PutChar(char ch)
  {
-	 while( !(UCSR0A & (1<<UDRE0))) ; // Vent til senderegisteret er tomt
+	 while( !(UCSR0A & (1<<UDRE0))) ; // Wait until the transmit register is empty
 	 UDR0 = ch;
  }
 
@@ -67,7 +67,7 @@ static volatile uint8_t RxTail = 0;
  {
 	 if (RxHead == RxTail)
 	 {
-		 return 0; // Bufferen er tom
+		 return 0; // The buffer is empty
 	 }
 	 *ch = RxBuffer[RxTail];
 	 RxTail = (RxTail + 1) & (UART_RX_BUFFER_SIZE - 1);
@@ -78,8 +78,8 @@ static volatile uint8_t RxTail = 0;
  {
 	 char ReceivedByte = UDR0;
 
-	 // Læg tegnet i ringbufferen. Main-løkken giver det videre til tilstandsmaskinen.
-	 // Er bufferen fuld, smides tegnet væk.
+	 // Put the character in the ring buffer. The main loop passes it on to the state machine.
+	 // If the buffer is full, the character is discarded.
 	 uint8_t NextHead = (RxHead + 1) & (UART_RX_BUFFER_SIZE - 1);
 	 if (NextHead != RxTail)
 	 {

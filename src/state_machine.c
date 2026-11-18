@@ -2,13 +2,13 @@
  * @file state_machine.c
  * @author jma
  * @date 2026-11-12
- * @brief Tilstandsmaskine der sætter/clearer én bit på en adresse modtaget fra PC'en
+ * @brief State machine that sets/clears one bit at an address received from the PC
  *
- * Forløb:
- *   Modtag_Adresse                -> hex-adresse afsluttet med ':'  (fx 0x0025:)
- *   Modtag_Bit_Position_I_Adresse -> ét ciffer 0-7
- *   Modtag_Bit_Position_Vaerdi    -> 0 eller 1, bitten sættes/cleares, info udskrives
- * og så forfra i Modtag_Adresse.
+ * Flow:
+ *   Receive_Address      -> hex address terminated by ':'  (e.g. 0x0025:)
+ *   Receive_Bit_Position -> one digit 0-7
+ *   Receive_Bit_Value    -> 0 or 1, the bit is set/cleared and info is printed
+ * then back to Receive_Address.
  */
 #include "state_machine/state_machine.h"
 
@@ -16,13 +16,13 @@
 #include <avr/io.h>
 #include <avr/interrupt.h>
 
-static Tilstand_t Tilstand;
-static uint16_t   Adresse;       // Adressen der bygges op af de modtagne hex-cifre
-static uint8_t    AntalCifre;    // Antal hex-cifre modtaget i adressen
-static uint8_t    BitPosition;   // 0-7
+static State_t  CurrentState;
+static uint16_t Address;       // Address built up from the received hex digits
+static uint8_t  DigitCount;    // Number of hex digits received in the address
+static uint8_t  BitPosition;   // 0-7
 
-// Returnerer værdien (0-15) af et hex-ciffer, eller -1 hvis tegnet ikke er et hex-ciffer
-static int8_t HexCifferVaerdi(char ch)
+// Returns the value (0-15) of a hex digit, or -1 if the character is not a hex digit
+static int8_t HexDigitValue(char ch)
 {
     if (ch >= '0' && ch <= '9') return (int8_t)(ch - '0');
     if (ch >= 'A' && ch <= 'F') return (int8_t)(ch - 'A' + 10);
@@ -30,167 +30,167 @@ static int8_t HexCifferVaerdi(char ch)
     return -1;
 }
 
-// Skifter tilstand og skriver på UART, hvilken tilstand programmet nu er i,
-// og hvad brugeren skal indtaste.
-static void SkiftTilstand(Tilstand_t NyTilstand)
+// Changes state and prints on the UART which state the program is now in,
+// and what the user should enter.
+static void ChangeState(State_t NewState)
 {
-    Tilstand = NyTilstand;
+    CurrentState = NewState;
     printf("\r\n");
 
-    switch (Tilstand)
+    switch (CurrentState)
     {
-        case Modtag_Adresse:
-            Adresse = 0;
-            AntalCifre = 0;
+        case Receive_Address:
+            Address = 0;
+            DigitCount = 0;
             printf("Tilstand: Modtag_Adresse\r\n"
                    "Indtast adresse i hex afsluttet med '%c' (fx 0x0025%c)\r\n",
-                   ADRESSE_SLUT_TEGN, ADRESSE_SLUT_TEGN);
+                   ADDRESS_END_CHAR, ADDRESS_END_CHAR);
             break;
 
-        case Modtag_Bit_Position_I_Adresse:
+        case Receive_Bit_Position:
             printf("Tilstand: Modtag_Bit_Position_I_Adresse\r\n"
                    "Indtast bit position (0-7)\r\n");
             break;
 
-        case Modtag_Bit_Position_Vaerdi:
+        case Receive_Bit_Value:
             printf("Tilstand: Modtag_Bit_Position_Vaerdi\r\n"
                    "Indtast bit vaerdi (0 eller 1)\r\n");
             break;
     }
 }
 
-// Tjekker om adressen må ændres: den skal ligge i I/O-området, og det må ikke være
-// stakpointeren (SPL/SPH) eller statusregisteret (SREG), da programmet så går ned.
-static uint8_t AdresseErTilladt(uint16_t Adr)
+// Checks whether the address may be modified: it must be in the I/O area, and it must not be
+// the stack pointer (SPL/SPH) or the status register (SREG), since that would crash the program.
+static uint8_t IsAddressAllowed(uint16_t Addr)
 {
-    if (Adr < MIN_ADRESSE || Adr > MAX_ADRESSE) return 0;
-    if (Adr == _SFR_MEM_ADDR(SPL) || Adr == _SFR_MEM_ADDR(SPH) || Adr == _SFR_MEM_ADDR(SREG)) return 0;
+    if (Addr < MIN_ADDRESS || Addr > MAX_ADDRESS) return 0;
+    if (Addr == _SFR_MEM_ADDR(SPL) || Addr == _SFR_MEM_ADDR(SPH) || Addr == _SFR_MEM_ADDR(SREG)) return 0;
     return 1;
 }
 
-// Skriver bitmønsteret som fx "0000 1111"
-static void UdskrivBitmoenster(uint8_t Vaerdi)
+// Prints the bit pattern as e.g. "0000 1111"
+static void PrintBitPattern(uint8_t Value)
 {
     for (int8_t Bit = 7; Bit >= 0; Bit--)
     {
-        putchar((Vaerdi & (1 << Bit)) ? '1' : '0');
+        putchar((Value & (1 << Bit)) ? '1' : '0');
         if (Bit == 4) putchar(' ');
     }
 }
 
-// Sætter (BitVaerdi = 1) eller clearer (BitVaerdi = 0) bitten på adressen og udskriver info.
-static void SaetBitOgUdskriv(uint8_t BitVaerdi)
+// Sets (BitValue = 1) or clears (BitValue = 0) the bit at the address and prints info.
+static void SetBitAndPrint(uint8_t BitValue)
 {
-    // Pointeren peger på adressen modtaget fra PC'en. "volatile" fordi det er et
-    // hardware-register, som compileren altid skal læse/skrive, og aldrig optimere væk.
-    volatile uint8_t *pRegister = (volatile uint8_t *)Adresse;
-    uint8_t BitMaske = (uint8_t)(1 << BitPosition);
+    // The pointer points to the address received from the PC. "volatile" because it is a
+    // hardware register that the compiler must always read/write and never optimize away.
+    volatile uint8_t *pRegister = (volatile uint8_t *)Address;
+    uint8_t BitMask = (uint8_t)(1 << BitPosition);
 
-    // Læs-ændr-skriv: kun den udpegede bit ændres, alle andre bits skrives tilbage uændret.
-    // Interrupts slås kortvarigt fra, så et interrupt ikke kan ændre registeret midt i det.
-    uint8_t GemtSREG = SREG;
+    // Read-modify-write: only the selected bit is changed, all other bits are written back unchanged.
+    // Interrupts are briefly disabled so an interrupt cannot change the register in the middle of it.
+    uint8_t SavedSREG = SREG;
     cli();
-    if (BitVaerdi)
+    if (BitValue)
     {
-        *pRegister |= BitMaske;              // Sæt bitten (OR med masken)
+        *pRegister |= BitMask;              // Set the bit (OR with the mask)
     }
     else
     {
-        *pRegister &= (uint8_t)~BitMaske;    // Clear bitten (AND med den inverterede maske)
+        *pRegister &= (uint8_t)~BitMask;    // Clear the bit (AND with the inverted mask)
     }
-    SREG = GemtSREG;
+    SREG = SavedSREG;
 
-    // De 4 linjer med info
+    // The 4 lines of info
     printf("\r\n");
-    printf("Adresse:      0x%04X\r\n", Adresse);
+    printf("Adresse:      0x%04X\r\n", Address);
     printf("Bit position: %u\r\n", BitPosition);
-    printf("Bit vaerdi:   %u\r\n", BitVaerdi);
+    printf("Bit vaerdi:   %u\r\n", BitValue);
     printf("Bitmoenster:  ");
-    UdskrivBitmoenster(*pRegister);
+    PrintBitPattern(*pRegister);
     printf("\r\n");
 }
 
 void StateMachine_Init(void)
 {
-    SkiftTilstand(Modtag_Adresse);
+    ChangeState(Receive_Address);
 }
 
 void StateMachine_HandleChar(char ch)
 {
-    // Linjeskift og mellemrum ignoreres, så det er lige meget, om terminalprogrammet
-    // sender CR/LF efter hver linje.
+    // Line breaks and spaces are ignored, so it does not matter whether the terminal program
+    // sends CR/LF after each line.
     if (ch == '\r' || ch == '\n' || ch == ' ')
     {
         return;
     }
 
-    switch (Tilstand)
+    switch (CurrentState)
     {
-        case Modtag_Adresse:
+        case Receive_Address:
         {
-            int8_t CifferVaerdi = HexCifferVaerdi(ch);
+            int8_t DigitValue = HexDigitValue(ch);
 
-            if (ch == ADRESSE_SLUT_TEGN)
+            if (ch == ADDRESS_END_CHAR)
             {
-                if (AntalCifre == 0)
+                if (DigitCount == 0)
                 {
                     printf("\r\nFejl: ingen adresse modtaget");
-                    SkiftTilstand(Modtag_Adresse);
+                    ChangeState(Receive_Address);
                 }
-                else if (!AdresseErTilladt(Adresse))
+                else if (!IsAddressAllowed(Address))
                 {
                     printf("\r\nFejl: adresse 0x%04X maa ikke aendres "
                            "(tilladt: 0x%04X-0x%04X, dog ikke SPL/SPH/SREG)",
-                           Adresse, MIN_ADRESSE, MAX_ADRESSE);
-                    SkiftTilstand(Modtag_Adresse);
+                           Address, MIN_ADDRESS, MAX_ADDRESS);
+                    ChangeState(Receive_Address);
                 }
                 else
                 {
-                    SkiftTilstand(Modtag_Bit_Position_I_Adresse);
+                    ChangeState(Receive_Bit_Position);
                 }
             }
-            else if ((ch == 'x' || ch == 'X') && AntalCifre == 1 && Adresse == 0)
+            else if ((ch == 'x' || ch == 'X') && DigitCount == 1 && Address == 0)
             {
-                // "0x"-præfiks: nulstil, så de næste cifre er selve adressen
-                AntalCifre = 0;
+                // "0x" prefix: reset so the following digits are the address itself
+                DigitCount = 0;
             }
-            else if (CifferVaerdi >= 0 && AntalCifre < 4)
+            else if (DigitValue >= 0 && DigitCount < 4)
             {
-                Adresse = (uint16_t)((Adresse << 4) | (uint8_t)CifferVaerdi);
-                AntalCifre++;
+                Address = (uint16_t)((Address << 4) | (uint8_t)DigitValue);
+                DigitCount++;
             }
             else
             {
                 printf("\r\nFejl: ugyldigt tegn i adressen (eller mere end 4 hex-cifre)");
-                SkiftTilstand(Modtag_Adresse);
+                ChangeState(Receive_Address);
             }
             break;
         }
 
-        case Modtag_Bit_Position_I_Adresse:
+        case Receive_Bit_Position:
             if (ch >= '0' && ch <= '7')
             {
                 BitPosition = (uint8_t)(ch - '0');
-                SkiftTilstand(Modtag_Bit_Position_Vaerdi);
+                ChangeState(Receive_Bit_Value);
             }
             else
             {
                 printf("\r\nFejl: bit position skal vaere 0-7");
-                SkiftTilstand(Modtag_Adresse);
+                ChangeState(Receive_Address);
             }
             break;
 
-        case Modtag_Bit_Position_Vaerdi:
+        case Receive_Bit_Value:
             if (ch == '0' || ch == '1')
             {
-                SaetBitOgUdskriv((uint8_t)(ch - '0'));
+                SetBitAndPrint((uint8_t)(ch - '0'));
             }
             else
             {
-                // Ugyldigt tegn: tilbage til Modtag_Adresse uden at ændre noget
+                // Invalid character: back to Receive_Address without changing anything
                 printf("\r\nFejl: bit vaerdi skal vaere 0 eller 1 - intet er aendret");
             }
-            SkiftTilstand(Modtag_Adresse);
+            ChangeState(Receive_Address);
             break;
     }
 }

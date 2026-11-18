@@ -8,7 +8,7 @@
 #ifndef PROJECTDEFINES_H_
 #define PROJECTDEFINES_H_
 
-#define F_CPU 16000000UL  // 16 MHz krystal på ATmega328PB Xplained Mini
+#define F_CPU 16000000UL  // 16 MHz clock on the ATmega328PB Xplained Mini
 
 #include <avr/io.h>
 #include <avr/interrupt.h>

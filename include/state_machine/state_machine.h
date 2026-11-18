@@ -2,34 +2,34 @@
  * @file state_machine.h
  * @author jma
  * @date 2026-11-12
- * @brief Tilstandsmaskine der sætter/clearer én bit på en adresse modtaget fra PC'en
+ * @brief State machine that sets/clears one bit at an address received from the PC
  */
 #ifndef STATE_MACHINE_H
 #define STATE_MACHINE_H
 
 #include <stdint.h>
 
-// Tegnet der afslutter adressen, fx "0x0025:"
-#define ADRESSE_SLUT_TEGN ':'
+// Character that terminates the address, e.g. "0x0025:"
+#define ADDRESS_END_CHAR ':'
 
-// Kun adresser i I/O-området (registre og udvidet I/O) må ændres.
-// Under 0x0020 ligger CPU'ens arbejdsregistre (R0-R31), og over 0x00FF ligger RAM,
-// hvor programmets egne variabler og stak ligger.
-#define MIN_ADRESSE 0x0020
-#define MAX_ADRESSE 0x00FF
+// Only addresses in the I/O area (registers and extended I/O) may be modified.
+// Below 0x0020 are the CPU's working registers (R0-R31), and above 0x00FF is RAM,
+// which holds the program's own variables and stack.
+#define MIN_ADDRESS 0x0020
+#define MAX_ADDRESS 0x00FF
 
-// De tre tilstande programmet kan være i
+// The three states the program can be in
 typedef enum
 {
-    Modtag_Adresse,
-    Modtag_Bit_Position_I_Adresse,
-    Modtag_Bit_Position_Vaerdi
-} Tilstand_t;
+    Receive_Address,
+    Receive_Bit_Position,
+    Receive_Bit_Value
+} State_t;
 
-// Sætter maskinen i starttilstanden (Modtag_Adresse) og skriver det på UART.
+// Puts the machine in the initial state (Receive_Address) and prints it on the UART.
 void StateMachine_Init(void);
 
-// Giver ét modtaget tegn til tilstandsmaskinen.
+// Passes one received character to the state machine.
 void StateMachine_HandleChar(char ch);
 
 #endif // STATE_MACHINE_H
